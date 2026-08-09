@@ -171,6 +171,7 @@ def run_supervisor(
             command = [str(part) for part in child_command_builder(remaining, worker_count)]
             env = {**os.environ, **dict(child_env or {})}
             env[PROGRESS_ENV] = str(progress_path)
+            env.setdefault("PYTHONIOENCODING", "utf-8")
             print(
                 f"[supervisor] starting child remaining={remaining} workers={worker_count} restart={restarts}",
                 flush=True,
@@ -180,6 +181,8 @@ def run_supervisor(
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 bufsize=1,
                 start_new_session=True,
                 env=env,

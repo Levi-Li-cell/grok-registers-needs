@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Grok register batch live monitor — bind Tailscale, control + blacklist panel."""
+
 from __future__ import annotations
 
 import json
@@ -100,7 +101,11 @@ FONT_ASSETS = {
     "/assets/geist-mono.woff2": ASSET_DIR / "geist-mono-latin-wght-normal.woff2",
 }
 MONITOR_TOKEN_ENV = "MONITOR_TOKEN"
-PANEL_INCLUDE_TAIL = os.environ.get("PANEL_INCLUDE_TAIL", "0").strip() in ("1", "true", "yes")
+PANEL_INCLUDE_TAIL = os.environ.get("PANEL_INCLUDE_TAIL", "0").strip() in (
+    "1",
+    "true",
+    "yes",
+)
 
 BASE_FILE = LOG_DIR / "batch1000.base"
 ORCH_PID = LOG_DIR / "orch100.pid"
@@ -109,7 +114,9 @@ CONTROL_FILE = LOG_DIR / "monitor_control.json"
 STATS_CACHE = LOG_DIR / "monitor_stats.json"
 BIND_HOST = os.environ.get("MONITOR_HOST", "127.0.0.1")
 BIND_PORT = int(os.environ.get("MONITOR_PORT", "8787"))
-VENV_PY = ROOT / ".venv/Scripts/python.exe" if os.name == "nt" else ROOT / ".venv/bin/python"
+VENV_PY = (
+    ROOT / ".venv/Scripts/python.exe" if os.name == "nt" else ROOT / ".venv/bin/python"
+)
 ORCH_SCRIPT = ROOT / "run_until_100.py"
 CONTROL_LOCK = threading.RLock()
 START_LOCK = threading.Lock()
@@ -148,11 +155,11 @@ def _write_json(path: Path, data: dict):
 def load_control() -> dict:
     with CONTROL_LOCK:
         c = _read_json(CONTROL_FILE, {})
-        c.setdefault("workers", 3)
+        c.setdefault("workers", 1)
         c.setdefault("risk_pause", 10)
-        c.setdefault("batch_count", 40)
-        c.setdefault("add_count", 40)  # 再跑 N 个
-        c.setdefault("mode", "orch")  # orch | batch
+        c.setdefault("batch_count", 20)
+        c.setdefault("add_count", 20)  # 再跑 N 个
+        c.setdefault("mode", "batch")  # orch | batch
         return c
 
 
@@ -168,24 +175,26 @@ def save_control(updates: dict) -> dict:
     }
     with CONTROL_LOCK:
         c = load_control()
-        c.update({key: value for key, value in (updates or {}).items() if key in allowed})
+        c.update(
+            {key: value for key, value in (updates or {}).items() if key in allowed}
+        )
         try:
-            c["workers"] = max(1, min(24, int(c.get("workers", 3))))
+            c["workers"] = max(1, min(24, int(c.get("workers", 1))))
         except Exception:
-            c["workers"] = 3
+            c["workers"] = 1
         try:
             c["risk_pause"] = max(1, min(50, int(c.get("risk_pause", 10))))
         except Exception:
             c["risk_pause"] = 10
         try:
-            c["batch_count"] = max(1, min(200, int(c.get("batch_count", 40))))
+            c["batch_count"] = max(1, min(200, int(c.get("batch_count", 20))))
         except Exception:
-            c["batch_count"] = 40
+            c["batch_count"] = 20
         try:
-            c["add_count"] = max(1, min(500, int(c.get("add_count", 40))))
+            c["add_count"] = max(1, min(500, int(c.get("add_count", 20))))
         except Exception:
-            c["add_count"] = 40
-        c["mode"] = c.get("mode") if c.get("mode") in ("orch", "batch") else "orch"
+            c["add_count"] = 20
+        c["mode"] = c.get("mode") if c.get("mode") in ("orch", "batch") else "batch"
         for key in ("base_cpa", "target_cpa"):
             if c.get(key) is None or str(c.get(key)).strip() == "":
                 c.pop(key, None)
@@ -203,7 +212,9 @@ def discover_log():
     env = os.environ.get("BATCH_LOG")
     if env and Path(env).is_file():
         return Path(env)
-    cands = sorted(LOG_DIR.glob("batch*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
+    cands = sorted(
+        LOG_DIR.glob("batch*.log"), key=lambda p: p.stat().st_mtime, reverse=True
+    )
     cands = [p for p in cands if "sticky" not in p.name and "rotate" not in p.name]
     return cands[0] if cands else None
 
@@ -242,7 +253,9 @@ def process_running():
     def primary(items):
         if not items:
             return None
-        return next((item for item in items if item.get("pgid") == item.get("pid")), items[0])
+        return next(
+            (item for item in items if item.get("pgid") == item.get("pid")), items[0]
+        )
 
     orch_item = primary(orch)
     batch_item = primary(batch)
@@ -317,7 +330,9 @@ def parse_log(path, max_tail=400_000):
             w = f"W{wm.group(1)}" if wm else "?"
             worker_fail[w] = worker_fail.get(w, 0) + 1
             ts = line[1:9] if line.startswith("[") else ""
-            recent_fail.append({"t": ts, "w": w, "kind": kind, "msg": redact_log_line(msg[:160])})
+            recent_fail.append(
+                {"t": ts, "w": w, "kind": kind, "msg": redact_log_line(msg[:160])}
+            )
         if RE_DOMAIN.search(line):
             domain += 1
         if RE_SKIP.search(line):
@@ -329,8 +344,11 @@ def parse_log(path, max_tail=400_000):
 
     last_lines = lines[-40:]
     if size > max_tail:
+
         def gcount(pat):
-            r = subprocess.run(["grep", "-c", pat, str(path)], capture_output=True, text=True)
+            r = subprocess.run(
+                ["grep", "-c", pat, str(path)], capture_output=True, text=True
+            )
             try:
                 return int(r.stdout.strip() or 0)
             except Exception:
@@ -366,7 +384,9 @@ def parse_log(path, max_tail=400_000):
 
 def cpa_count():
     try:
-        return sum(1 for p in CPA_DIR.iterdir() if p.is_file() and p.name.startswith("xai-"))
+        return sum(
+            1 for p in CPA_DIR.iterdir() if p.is_file() and p.name.startswith("xai-")
+        )
     except Exception:
         try:
             return sum(1 for _ in CPA_DIR.iterdir() if _.is_file())
@@ -385,8 +405,14 @@ def blacklist_update_errors():
     analyze_errors = 0
     hit_pause = 0
     try:
-        logs = sorted(LOG_DIR.glob("orch100*.log"), key=lambda p: p.stat().st_mtime, reverse=True)[:8]
-        logs += sorted(LOG_DIR.glob("orch100-stdout.log"), key=lambda p: p.stat().st_mtime, reverse=True)[:1]
+        logs = sorted(
+            LOG_DIR.glob("orch100*.log"), key=lambda p: p.stat().st_mtime, reverse=True
+        )[:8]
+        logs += sorted(
+            LOG_DIR.glob("orch100-stdout.log"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )[:1]
         seen = set()
         for path in logs:
             if str(path) in seen or not path.is_file():
@@ -399,7 +425,9 @@ def blacklist_update_errors():
             for line in text.splitlines():
                 m = RE_ADDED_BL.search(line)
                 if m:
-                    added.append({"asn": int(m.group(1)), "line": line[-120:], "log": path.name})
+                    added.append(
+                        {"asn": int(m.group(1)), "line": line[-120:], "log": path.name}
+                    )
                 if RE_LOOKUP_FAIL.search(line):
                     lookup_fails += 1
                 if RE_ANALYZE_ERR.search(line):
@@ -447,7 +475,13 @@ def success_stats():
     windows_h = (1, 3, 12)
     now = datetime.now(timezone.utc)
     win = {
-        h: {"ok": 0, "fail": 0, "risk": 0, "total": 0, "since": (now - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        h: {
+            "ok": 0,
+            "fail": 0,
+            "risk": 0,
+            "total": 0,
+            "since": (now - timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
         for h in windows_h
     }
 
@@ -508,7 +542,14 @@ def success_stats():
                                 bucket["risk"] += 1
                             elif st:
                                 bucket["fail"] += 1
-                            if st in ("ok", "risk", "fail", "sso_timeout", "browser", "other"):
+                            if st in (
+                                "ok",
+                                "risk",
+                                "fail",
+                                "sso_timeout",
+                                "browser",
+                                "other",
+                            ):
                                 bucket["total"] += 1
                             elif st:
                                 bucket["total"] += 1
@@ -556,8 +597,6 @@ def success_stats():
     except Exception:
         pass
     return data
-
-
 
 
 def _parse_etime(s):
@@ -624,7 +663,7 @@ def _start_orch_unlocked():
         c["base_cpa"] = now
         c["target_cpa"] = now + add_count
     elif target is None or target <= now:
-        n = int(c.get("batch_count") or 40)
+        n = int(c.get("batch_count") or 20)
         c["add_count"] = n
         c["base_cpa"] = now
         c["target_cpa"] = now + n
@@ -636,7 +675,7 @@ def _start_orch_unlocked():
     fd = os.open(stdout_path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         os.fchmod(fd, 0o600)
-    except OSError:
+    except (OSError, AttributeError):
         pass
     stdout = os.fdopen(fd, "a", encoding="utf-8")
     stdout.write(
@@ -651,7 +690,7 @@ def _start_orch_unlocked():
             stdout=stdout,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            env={**os.environ, "PYTHONUNBUFFERED": "1"},
+            env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
         )
     finally:
         stdout.close()
@@ -675,7 +714,6 @@ def start_orch():
         return _start_orch_unlocked()
 
 
-
 def _start_batch_only_unlocked():
     proc = process_running()
     if proc.get("batch_running") or proc.get("orch_running"):
@@ -686,8 +724,8 @@ def _start_batch_only_unlocked():
     if prerequisite_error:
         return {"ok": False, "error": prerequisite_error}
     c = load_control()
-    workers = int(c.get("workers") or 3)
-    count = int(c.get("batch_count") or 40)
+    workers = int(c.get("workers") or 1)
+    count = int(c.get("batch_count") or 20)
     now = cpa_count()
     c["base_cpa"] = now
     c["target_cpa"] = now + count
@@ -697,18 +735,23 @@ def _start_batch_only_unlocked():
     fd = os.open(logname, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.fchmod(fd, 0o600)
-    except OSError:
+    except (OSError, AttributeError):
         pass
     fout = os.fdopen(fd, "w", encoding="utf-8")
-    
+
     cmd = []
     if os.name != "nt":
         cmd.extend(["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"])
-    cmd.extend([
-        str(VENV_PY), "-u", str(ROOT / "run_batch_headless.py"),
-        str(count), str(workers),
-    ])
-    
+    cmd.extend(
+        [
+            str(VENV_PY),
+            "-u",
+            str(ROOT / "run_batch_headless.py"),
+            str(count),
+            str(workers),
+        ]
+    )
+
     try:
         p = subprocess.Popen(
             cmd,
@@ -716,6 +759,7 @@ def _start_batch_only_unlocked():
             stdout=fout,
             stderr=subprocess.STDOUT,
             start_new_session=True,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
     finally:
         fout.close()
@@ -750,7 +794,7 @@ def snapshot():
         rates = success_stats().get("rates") or {}
     except Exception:
         rates = {}
-    target = parsed.get("count_target") or control.get("batch_count") or 40
+    target = parsed.get("count_target") or control.get("batch_count") or 20
     ok = parsed.get("ok") or 0
     fail = parsed.get("fail") or 0
     done = ok + fail
@@ -764,7 +808,7 @@ def snapshot():
         remain = max(target - ok, 0)
         if rate_per_min > 0:
             eta_min = remain / rate_per_min
-            eta = f"{int(eta_min)}m" if eta_min < 120 else f"{eta_min/60:.1f}h"
+            eta = f"{int(eta_min)}m" if eta_min < 120 else f"{eta_min / 60:.1f}h"
     workers_show = parsed.get("workers") or control.get("workers")
     return {
         "ts": time.time(),
@@ -795,7 +839,9 @@ def snapshot():
         "rates": rates,
         **{k: v for k, v in parsed.items() if k != "tail"},
         "workers": workers_show,
-        "tail": (parsed.get("tail") or []) if PANEL_INCLUDE_TAIL else ["(raw log tail disabled; set PANEL_INCLUDE_TAIL=1)"],
+        "tail": (parsed.get("tail") or [])
+        if PANEL_INCLUDE_TAIL
+        else ["(raw log tail disabled; set PANEL_INCLUDE_TAIL=1)"],
     }
 
 
@@ -1788,18 +1834,18 @@ HTML = r"""<!DOCTYPE html>
       <div class="field field-mode">
         <label for="mode">运行模式</label>
         <select id="mode">
+          <option value="batch" selected>单批运行</option>
           <option value="orch">持续编排</option>
-          <option value="batch">单批运行</option>
         </select>
       </div>
       <div class="field"><label for="workers-input">并发数</label>
-        <input type="number" id="workers-input" min="1" max="24" value="3"/>
+        <input type="number" id="workers-input" min="1" max="24" value="1"/>
       </div>
       <div class="field"><label for="batch_count">单批数量</label>
-        <input type="number" id="batch_count" min="1" max="200" value="40"/>
+        <input type="number" id="batch_count" min="1" max="200" value="20"/>
       </div>
       <div class="field"><label for="add_count">追加目标</label>
-        <input type="number" id="add_count" min="1" max="500" value="40" title="每次启动从当前 CPA 再注册 N 个"/>
+        <input type="number" id="add_count" min="1" max="500" value="20" title="每次启动从当前 CPA 再注册 N 个"/>
       </div>
       <div class="field"><label for="risk_pause">风控阈值</label>
         <input type="number" id="risk_pause" min="1" max="50" value="10"/>
@@ -2799,11 +2845,11 @@ function fillControl(d) {
 }
 function controlBody() {
   return {
-    workers: Number(document.getElementById("workers-input").value || 3),
-    batch_count: Number(document.getElementById("batch_count").value || 40),
-    add_count: Number((document.getElementById("add_count") || {}).value || 40),
+    workers: Number(document.getElementById("workers-input").value || 1),
+    batch_count: Number(document.getElementById("batch_count").value || 20),
+    add_count: Number((document.getElementById("add_count") || {}).value || 20),
     risk_pause: Number(document.getElementById("risk_pause").value || 10),
-    mode: document.getElementById("mode").value || "orch",
+    mode: document.getElementById("mode").value || "batch",
   };
 }
 async function saveCtrl() {
@@ -3099,8 +3145,12 @@ class Handler(BaseHTTPRequestHandler):
         allow = str(os.environ.get("MONITOR_CORS_ORIGIN", "") or "").strip()
         if allow and allow != "*":
             self.send_header("Access-Control-Allow-Origin", allow)
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+            self.send_header(
+                "Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS"
+            )
+            self.send_header(
+                "Access-Control-Allow-Headers", "Content-Type, Authorization"
+            )
         self.end_headers()
         self.wfile.write(body)
 
@@ -3114,17 +3164,29 @@ class Handler(BaseHTTPRequestHandler):
     def _require_write(self) -> bool:
         if check_token_optional_read(self._auth_header(), write=True):
             return True
-        self._json(401, {"ok": False, "error": "unauthorized: set MONITOR_TOKEN and pass Authorization: Bearer <token>"})
+        self._json(
+            401,
+            {
+                "ok": False,
+                "error": "unauthorized: set MONITOR_TOKEN and pass Authorization: Bearer <token>",
+            },
+        )
         return False
 
     def _require_read(self) -> bool:
         if check_token_optional_read(self._auth_header(), write=False):
             return True
-        self._json(401, {"ok": False, "error": "unauthorized: enter the current monitor token"})
+        self._json(
+            401, {"ok": False, "error": "unauthorized: enter the current monitor token"}
+        )
         return False
 
     def _json(self, code, obj):
-        self._send(code, json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"), "application/json; charset=utf-8")
+        self._send(
+            code,
+            json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"),
+            "application/json; charset=utf-8",
+        )
 
     def _read_body(self):
         try:
@@ -3165,7 +3227,16 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/api/health":
             self._json(200, {"ok": True})
             return
-        if u.path in ("/api/status", "/api/blacklist", "/api/stats", "/api/control", "/api/recovery", "/api/proxies", "/api/email-provider", "/api/email-domains"):
+        if u.path in (
+            "/api/status",
+            "/api/blacklist",
+            "/api/stats",
+            "/api/control",
+            "/api/recovery",
+            "/api/proxies",
+            "/api/email-provider",
+            "/api/email-domains",
+        ):
             if not self._require_read():
                 return
         if u.path == "/api/status":
@@ -3240,7 +3311,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if body:
                     save_control(body)
-                mode = (body or {}).get("mode") or load_control().get("mode") or "orch"
+                mode = (body or {}).get("mode") or load_control().get("mode") or "batch"
                 if mode == "batch":
                     self._json(200, start_batch_only())
                 else:
@@ -3401,7 +3472,9 @@ class Handler(BaseHTTPRequestHandler):
             if proxy_match is not None:
                 result = update_proxy(proxy_match.group(1), enabled=body.get("enabled"))
             else:
-                result = update_domain(domain_match.group(1), enabled=body.get("enabled"))
+                result = update_domain(
+                    domain_match.group(1), enabled=body.get("enabled")
+                )
             self._json(200 if result.get("ok") else 404, result)
         except ValueError as exc:
             self._json(400, {"ok": False, "error": redact_log_line(str(exc))})
@@ -3436,9 +3509,7 @@ def main():
     except ValueError:
         loopback = host.strip().lower() == "localhost"
     if not tok and not loopback:
-        raise SystemExit(
-            "MONITOR_TOKEN is required when MONITOR_HOST is not loopback"
-        )
+        raise SystemExit("MONITOR_TOKEN is required when MONITOR_HOST is not loopback")
     ThreadingHTTPServer.allow_reuse_address = True
     try:
         httpd = ThreadingHTTPServer((host, BIND_PORT), Handler)
@@ -3452,7 +3523,9 @@ def main():
             "[monitor] WARNING: MONITOR_TOKEN unset — write APIs (start/stop/control) will return 401",
             flush=True,
         )
-    print(f"[monitor] http://{host}:{BIND_PORT}/  (bound {host}:{BIND_PORT})", flush=True)
+    print(
+        f"[monitor] http://{host}:{BIND_PORT}/  (bound {host}:{BIND_PORT})", flush=True
+    )
     httpd.serve_forever()
 
 

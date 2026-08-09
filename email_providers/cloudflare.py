@@ -91,12 +91,31 @@ def create_temp_address(
         if domain:
             payload["domain"] = domain
         headers = apply_custom_auth({"Content-Type": "application/json"}, custom_auth)
+    
+    # Debug logging
+    import logging
+    logger = logging.getLogger(__name__)
+    logger.debug(f"[Cloudflare] POST {url}")
+    logger.debug(f"[Cloudflare] Payload: {payload}")
+    logger.debug(f"[Cloudflare] Headers: {headers}")
+    logger.debug(f"[Cloudflare] Auth mode: {auth_mode}, API key length: {len(api_key) if api_key else 0}")
+    
     resp = http_post(url, json=payload, headers=headers)
+    
+    logger.debug(f"[Cloudflare] Response status: {resp.status_code}")
+    logger.debug(f"[Cloudflare] Response headers: {dict(resp.headers)}")
+    
+    if resp.status_code >= 400:
+        logger.error(f"[Cloudflare] Error response body: {resp.text[:500]}")
+    
     resp.raise_for_status()
     try:
         data = resp.json()
     except Exception:
-        raise Exception(f"Cloudflare {path} 返回非JSON: {resp.text[:300]}")
+        raise Exception(f"Cloudflare {path} 返回非 JSON: {resp.text[:300]}")
+    
+    logger.debug(f"[Cloudflare] Response data keys: {list(data.keys())}")
+    
     address = data.get("address")
     jwt = data.get("jwt")
     if not address or not jwt:

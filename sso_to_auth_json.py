@@ -42,6 +42,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+_CA_BUNDLE = "C:\\certs\\cacert.pem"
+if os.path.isfile(_CA_BUNDLE):
+    os.environ.setdefault("CURL_CA_BUNDLE", _CA_BUNDLE)
+
 from curl_cffi import requests
 from secure_files import (
     atomic_write_json,
@@ -49,6 +53,7 @@ from secure_files import (
     ensure_private_dir,
     exclusive_file_lock,
 )
+from proxy_guard import GuardedSession, guarded_request
 
 CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828"
 OIDC_ISSUER = "https://auth.x.ai"
@@ -348,16 +353,46 @@ def _discover_action_ids_from_js(session, html: str, base_url: str = "https://ac
     return ordered
 
 
-def _new_sso_session(sso_cookie: str, proxy: str = ""):
-    """创建带 SSO cookie 的 curl_cffi Session。"""
-    proxies = {"http": proxy, "https": proxy} if proxy else None
-    s = requests.Session()
-    if proxies:
-        s.proxies = proxies
-    for domain in (".x.ai", "accounts.x.ai", "auth.x.ai", ".grok.com", "grok.com"):
-        s.cookies.set("sso", sso_cookie, domain=domain)
-        s.cookies.set("sso-rw", sso_cookie, domain=domain)
-    return s
+def _new_sso_session(sso_cookie: str, proxy: str = "", log=print):
+    """创建带 SSO cookie 的 curl_cffi Session。
+
+    有代理时返回 GuardedSession，自动检测 EOF/连接重置/超时并恢复代理。
+    factory 闭包会重建会话并重新注入 SSO cookie，保证恢复后状态一致。
+    """
+    sso_cookie = str(sso_cookie or "").strip()
+    proxy = str(proxy or "").strip()
+
+    def _factory():
+        s = requests.Session()
+        if proxy:
+            s.proxies = {"http": proxy, "https": proxy}
+        if sso_cookie:
+            for domain in (".x.ai", "accounts.x.ai", "auth.x.ai", ".grok.com", "grok.com"):
+                s.cookies.set("sso", sso_cookie, domain=domain)
+                s.cookies.set("sso-rw", sso_cookie, domain=domain)
+        return s
+
+    if not proxy:
+        return _factory()
+    return GuardedSession(_factory, proxy=proxy, log=log)
+
+
+def _new_anon_session(proxy: str = "", log=print):
+    """创建匿名 curl_cffi Session（无 SSO cookie，用于 device/code、token 轮询）。
+
+    有代理时返回 GuardedSession，与 _new_sso_session 共享同一个 ProxyGuard 单例。
+    """
+    proxy = str(proxy or "").strip()
+
+    def _factory():
+        s = requests.Session()
+        if proxy:
+            s.proxies = {"http": proxy, "https": proxy}
+        return s
+
+    if not proxy:
+        return _factory()
+    return GuardedSession(_factory, proxy=proxy, log=log)
 
 
 def _parse_grok_account_state(page_html: str) -> dict:
@@ -507,10 +542,7 @@ def request_device_code(proxy: str = "", log=print, session=None) -> dict | None
     own = False
     if s is None:
         own = True
-        proxies = {"http": proxy, "https": proxy} if proxy else None
-        s = requests.Session()
-        if proxies:
-            s.proxies = proxies
+        s = _new_anon_session(proxy=proxy, log=log)
     try:
         log("  🔑 Device Flow: 申请 device_code / user_code ...")
         try:
@@ -603,10 +635,7 @@ def poll_device_token(
     own = False
     if s is None:
         own = True
-        proxies = {"http": proxy, "https": proxy} if proxy else None
-        s = requests.Session()
-        if proxies:
-            s.proxies = proxies
+        s = _new_anon_session(proxy=proxy, log=log)
     try:
         interval = max(1, min(2, int(interval or DEVICE_DEFAULT_INTERVAL)))
         expires_in = max(30, int(expires_in or DEVICE_DEFAULT_EXPIRES))
@@ -889,7 +918,7 @@ def sso_to_token_auth_code(sso_cookie: str, proxy: str = "", log=print) -> dict 
     """
     global _working_next_action_id
 
-    s = _new_sso_session(sso_cookie, proxy=proxy)
+    s = _new_sso_session(sso_cookie, proxy=proxy, log=log)
     try:
         r = s.get("https://accounts.x.ai/", impersonate="chrome", timeout=15)
     except Exception as e:
@@ -1283,8 +1312,12 @@ def probe_cpa_record(
     proxy: str = "",
     timeout: int = 30,
     model: str = CPA_PROBE_MODEL,
+    log=print,
 ) -> tuple[int | None, str]:
-    """直连 CLI chat proxy 自测，返回 (HTTP 状态码, 响应摘要)。"""
+    """直连 CLI chat proxy 自测，返回 (HTTP 状态码, 响应摘要)。
+
+    代理异常（EOF/连接重置/超时）时自动触发 ProxyGuard 恢复并重试一次。
+    """
     access = str(record.get("access_token") or "").strip()
     if not access:
         return None, "missing access_token"
@@ -1306,7 +1339,11 @@ def probe_cpa_record(
     if proxy:
         kwargs["proxy"] = proxy
     try:
-        resp = requests.post(CPA_PROBE_URL, **kwargs)
+        resp = guarded_request(
+            lambda: requests.post(CPA_PROBE_URL, **kwargs),
+            proxy=proxy,
+            log=log,
+        )
         summary = str(resp.text or "").replace("\n", " ").strip()
         return int(resp.status_code), summary[:300]
     except Exception as exc:
@@ -1352,6 +1389,7 @@ def upload_cpa_auth_remote(
     record: dict,
     timeout: int = 30,
     proxy: str = "",
+    log=print,
 ) -> str:
     """通过 CPA Management API 上传 auth 文件到远程实例。
 
@@ -1361,6 +1399,8 @@ def upload_cpa_auth_remote(
 
     使用 curl_cffi（Chrome TLS 指纹）替代标准 requests，
     避免 CPA 服务端 Cloudflare 将裸 TLS 识别为非浏览器流量返回 403。
+
+    代理异常（EOF/连接重置/超时）时自动触发 ProxyGuard 恢复并重试一次。
     """
     base = str(base_url or "").strip().rstrip("/")
     key = str(management_key or "").strip()
@@ -1372,17 +1412,21 @@ def upload_cpa_auth_remote(
     name = cpa_auth_filename(record)
     url = f"{base}/v0/management/auth-files"
     proxies = {"http": proxy, "https": proxy} if proxy else None
-    resp = requests.post(
-        url,
-        params={"name": name},
-        headers={
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-        },
-        data=json.dumps(record, ensure_ascii=False).encode("utf-8"),
-        timeout=timeout,
-        proxies=proxies,
-        impersonate="chrome",
+    resp = guarded_request(
+        lambda: requests.post(
+            url,
+            params={"name": name},
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+            },
+            data=json.dumps(record, ensure_ascii=False).encode("utf-8"),
+            timeout=timeout,
+            proxies=proxies,
+            impersonate="chrome",
+        ),
+        proxy=proxy,
+        log=log,
     )
     if resp.status_code >= 400:
         body = (resp.text or "").strip()
@@ -1593,7 +1637,7 @@ def existing_cpa_emails(auth_dir: str | Path | None) -> set[str]:
     if not root.is_dir():
         return set()
     emails: set[str] = set()
-    for path in root.glob("xai-*.json"):
+    for path in root.rglob("xai-*.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:

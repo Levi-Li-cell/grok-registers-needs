@@ -60,7 +60,7 @@ def apply_control() -> None:
     if add_count is not None and str(add_count).strip() != "":
         try:
             n = max(1, int(add_count))
-            now = len(list(AUTHS.glob("xai-*.json")))
+            now = len(list(AUTHS.rglob("xai-*.json")))
             BASE0 = now
             TARGET_CPA = now + n
             return
@@ -88,7 +88,7 @@ def log(msg: str) -> None:
 
 
 def cpa_count() -> int:
-    return len(list(AUTHS.glob("xai-*.json")))
+    return len(list(AUTHS.rglob("xai-*.json")))
 
 
 def kill_batch() -> None:
@@ -101,7 +101,7 @@ def start_batch(count: int):
     fd = os.open(logname, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.fchmod(fd, 0o600)
-    except OSError:
+    except (OSError, AttributeError):
         pass
     fout = os.fdopen(fd, "w", encoding="utf-8")
     cmd = []

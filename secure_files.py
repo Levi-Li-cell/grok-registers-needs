@@ -58,7 +58,7 @@ def append_private_text(
     try:
         try:
             os.fchmod(fd, PRIVATE_FILE_MODE)
-        except OSError:
+        except (OSError, AttributeError):
             pass
         with os.fdopen(fd, "a", encoding=encoding, newline="\n") as handle:
             fd = -1
@@ -86,7 +86,7 @@ def create_private_text(
     try:
         try:
             os.fchmod(fd, PRIVATE_FILE_MODE)
-        except OSError:
+        except (OSError, AttributeError):
             pass
         with os.fdopen(fd, "w", encoding=encoding, newline="\n") as handle:
             fd = -1
@@ -115,7 +115,7 @@ def atomic_write_text(
     try:
         try:
             os.fchmod(fd, PRIVATE_FILE_MODE)
-        except OSError:
+        except (OSError, AttributeError):
             pass
         with os.fdopen(fd, "w", encoding=encoding, newline="\n") as handle:
             fd = -1
@@ -165,7 +165,7 @@ def exclusive_file_lock(path: str | os.PathLike[str]) -> Iterator[None]:
         try:
             try:
                 os.fchmod(fd, PRIVATE_FILE_MODE)
-            except OSError:
+            except (OSError, AttributeError):
                 pass
             if fcntl is not None:
                 fcntl.flock(fd, fcntl.LOCK_EX)

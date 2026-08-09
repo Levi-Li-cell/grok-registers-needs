@@ -26,9 +26,17 @@ import base64
 
 os.environ.setdefault("TK_SILENCE_DEPRECATION", "1")
 
+_CA_BUNDLE = "C:\\certs\\cacert.pem"
+if os.path.isfile(_CA_BUNDLE):
+    os.environ.setdefault("CURL_CA_BUNDLE", _CA_BUNDLE)
+
 from playwright._impl._errors import TargetClosedError as PageDisconnectedError
 from curl_cffi import requests
 import requests as _std_requests
+
+# 抑制 SSL 验证警告
+import urllib3
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # SSO → CLIProxyAPI(CPA) 扁平格式转换（复用 sso_to_auth_json 的授权码流程 + 写入器）
 import sso_to_auth_json as _s2cpa
@@ -1014,7 +1022,7 @@ def add_sso_to_cpa(raw_token, email="", log_callback=None) -> bool:
                 _cpa_log(f"CPA 本地写入失败: {local_exc}")
         if remote_url:
             try:
-                name = _s2cpa.upload_cpa_auth_remote(remote_url, management_key, record, proxy=proxy)
+                name = _s2cpa.upload_cpa_auth_remote(remote_url, management_key, record, proxy=proxy, log=_cpa_log)
                 _cpa_log(f"已上传 CPA 远程 {remote_url.rstrip('/')}/.../{name}")
                 wrote_ok = True
             except Exception as remote_exc:
@@ -1047,6 +1055,8 @@ def _build_request_kwargs(**kwargs):
     if proxies:
         request_kwargs["proxies"] = proxies
     request_kwargs.setdefault("timeout", 15)
+    # 禁用 SSL 验证（代理可能导致证书不匹配）
+    request_kwargs.setdefault("verify", False)
     return request_kwargs
 
 
@@ -1056,6 +1066,7 @@ def http_get(url, **kwargs):
         rk = dict(kwargs)
         rk.pop("proxies", None)
         rk.setdefault("timeout", 20)
+        rk.setdefault("verify", False)
         clean = {k: v for k, v in rk.items() if k != "impersonate"}
         return _std_requests.get(url, proxies={}, **clean)
     try:
@@ -1067,6 +1078,7 @@ def http_get(url, **kwargs):
             rk = dict(kwargs)
             rk.pop("proxies", None)
             rk.setdefault("timeout", 20)
+            rk.setdefault("verify", False)
             clean = {k: v for k, v in rk.items() if k != "impersonate"}
             return _std_requests.get(url, proxies={}, **clean)
         raise
@@ -1078,6 +1090,7 @@ def http_post(url, **kwargs):
         rk = dict(kwargs)
         rk.pop("proxies", None)
         rk.setdefault("timeout", 20)
+        rk.setdefault("verify", False)
         clean = {k: v for k, v in rk.items() if k != "impersonate"}
         return _std_requests.post(url, proxies={}, **clean)
     try:
@@ -1091,6 +1104,7 @@ def http_post(url, **kwargs):
             rk = dict(kwargs)
             rk.pop("proxies", None)
             rk.setdefault("timeout", 20)
+            rk.setdefault("verify", False)
             clean = {k: v for k, v in rk.items() if k != "impersonate"}
             return _std_requests.post(url, proxies={}, **clean)
         raise
@@ -1553,6 +1567,12 @@ def get_email_and_token(api_key=None):
             # cloudflare_temp_email 专用模式
             return cloudflare_create_temp_address(api_base, domain=managed_domain)
         except Exception as primary_exc:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.error(f"[Cloudflare] 创建邮箱失败 (primary): {primary_exc}")
+            logger.error(f"[Cloudflare] API Base: {api_base}")
+            logger.error(f"[Cloudflare] Auth mode: {get_cloudflare_auth_mode()}")
+            logger.error(f"[Cloudflare] Domain: {managed_domain}")
             try:
                 return cloudflare_provider.create_mailbox_fallback(
                     http_get,
@@ -1566,7 +1586,8 @@ def get_email_and_token(api_key=None):
                     custom_auth=get_cloudflare_custom_auth(),
                     domain=managed_domain,
                 )
-            except Exception:
+            except Exception as fallback_exc:
+                logger.error(f"[Cloudflare] Fallback 也失败: {fallback_exc}")
                 raise Exception(f"Cloudflare 创建邮箱失败: {primary_exc}")
     if provider == "mailnest":
         return mailnest_buy_email(), "_"
@@ -3377,7 +3398,11 @@ def cli_log(message):
     timestamp = datetime.datetime.now().strftime("%H:%M:%S")
     line = f"[{timestamp}] {message}"
     append_session_log(line)
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except UnicodeEncodeError:
+        safe = line.encode("ascii", errors="replace").decode()
+        print(safe, flush=True)
 
 
 def run_registration_cli(count):
@@ -3528,6 +3553,7 @@ def run_registration_cli(count):
                 i = 0
                 retry = 0
                 worker_stop = False
+                email = None
                 while i < n and not controller.should_stop() and not worker_stop:
                     try:
                         open_signup_page(

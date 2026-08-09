@@ -107,7 +107,7 @@ def _cpa_emails() -> set[str]:
     emails: set[str] = set()
     if not CPA_DIR.is_dir():
         return emails
-    for path in CPA_DIR.glob("xai-*.json"):
+    for path in CPA_DIR.rglob("xai-*.json"):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
@@ -194,7 +194,7 @@ def start_recovery(scope: str = "pending") -> dict:
     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         os.fchmod(fd, 0o600)
-    except OSError:
+    except (OSError, AttributeError):
         pass
     output = os.fdopen(fd, "w", encoding="utf-8")
     command = [

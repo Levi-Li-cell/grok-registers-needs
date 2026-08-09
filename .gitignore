@@ -22,3 +22,5 @@ stickies*.txt
 *.bak*
 *.fixed-keep
 .DS_Store
+recovery_report.json
+config.json.lock
